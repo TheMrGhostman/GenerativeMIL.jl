@@ -1,6 +1,6 @@
-# Run: julia --project test/structured_mnist_bagvae_cmog_cpu_gpu.jl  (needs the c2102 mnist_clock checkpoint for the first testset)
-# Check of the HSTree registry entries structured_mnist_bag{vae,ae}[_cmog]:
-# old checkpoint loads into the default model; cmog VAE/AE build, forward, backward; query_prior guard.
+# Run: julia --project test/structured_mnist_mqbagvae_cpu_gpu.jl  (needs the c2102 mnist_clock checkpoint for the first testset)
+# Check of the HSTree registry entries structured_mnist_bagvae and MQ-BagVAE (structured_mnist_mq{bagvae,bagae}):
+# old checkpoint loads into the default model; MQ VAE/AE (query_prior "cmog") build, forward, backward; query_prior guard.
 using Test, Random, Flux, CUDA, Zygote, Optimisers, MLUtils, JLD2, JSON3, YAML
 using GenerativeMIL
 const G = GenerativeMIL
@@ -33,19 +33,19 @@ end
 
 @testset "query_prior guard" begin
     @test_throws ArgumentError build_model("structured_mnist_bagvae", merge(mcfg, Dict(:query_prior => "cmog")); idim=2)
-    @test_throws ArgumentError build_model("structured_mnist_bagvae_cmog", merge(mcfg, Dict(:query_prior => "gaussian")); idim=2)
+    @test_throws ArgumentError build_model("structured_mnist_mqbagvae", merge(mcfg, Dict(:query_prior => "gaussian")); idim=2)
     # explicit, agreeing query_prior is allowed
-    @test build_model("structured_mnist_bagvae_cmog", merge(mcfg, Dict(:query_prior => "cmog", :n_codes => 16)); idim=2) isa StructuredMnistBagVAE
+    @test build_model("structured_mnist_mqbagvae", merge(mcfg, Dict(:query_prior => "cmog", :n_codes => 16)); idim=2) isa StructuredMnistBagVAE
 end
 
 function check(device, devname)
     idim, npts, L, bs = 2, 32, 6, 3
-    for (mt, extra) in [("structured_mnist_bagvae", Dict()), ("structured_mnist_bagvae_cmog", Dict(:n_codes => 16)),
-                        ("structured_mnist_bagae_cmog", Dict(:n_codes => 16))]
+    for (mt, extra) in [("structured_mnist_bagvae", Dict()), ("structured_mnist_mqbagvae", Dict(:n_codes => 16)),
+                        ("structured_mnist_mqbagae", Dict(:n_codes => 16))]
         @testset "$devname | $mt" begin
             m = build_model(mt, merge(mcfg, extra); idim=idim) |> device
             iscmog = m.disc_bagvae.query_prior isa ConditionalMixtureOfGaussians
-            @test iscmog == endswith(mt, "_cmog")
+            @test iscmog == (mt != "structured_mnist_bagvae")
             devname == "GPU" && @test m.output[1].weight isa CuArray
             x = randn(Float32, idim, npts, L, bs)
             mask = falses(1, npts, L, bs)
