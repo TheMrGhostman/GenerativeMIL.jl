@@ -12,13 +12,14 @@ Flux.@layer StructuredMnistBagVAE
 # gt_card=true (training): teacher forcing -- the outer decoder decodes exactly the ground-truth digits (GT digit mask);
 # gt_card=false: it uses its own predicted digit count (first n̂ slots), as at generation.
 # no_grad_card=true: the digit-count loss trains only the digit-count head (no gradient into z / the encoder).
-function (m::StructuredMnistBagVAE)(x::AbstractArray{T,4}, x_mask::AbstractArray{Bool,4}; gt_card::Bool=true, no_grad_card::Bool=false) where T <: AbstractFloat
+# τ, σ_min: gumbel temperature and std floor of the digit-query prior; only used with query_prior = :cmog (ignored by the gaussian one).
+function (m::StructuredMnistBagVAE)(x::AbstractArray{T,4}, x_mask::AbstractArray{Bool,4}; gt_card::Bool=true, no_grad_card::Bool=false, τ=1f0, σ_min=0f0, kwargs...) where T <: AbstractFloat
     μ_z, Σ_z = encode(m, x, x_mask)
     z = isnothing(Σ_z) ? μ_z : μ_z + Σ_z .* MLUtils.randn_like(μ_z)   # AE: deterministic latent
     gt_digit_mask = _digit_mask(x_mask)                               # (1, L, bs)
     n_digits = size(gt_digit_mask, 2)
     n_points = size(x, 2)
-    x̂, digit_mask, n̂_digits, n̂_points = decode(m, z, n_digits, n_points; card_mask = gt_card ? gt_digit_mask : nothing, no_grad_card=no_grad_card)
+    x̂, digit_mask, n̂_digits, n̂_points = decode(m, z, n_digits, n_points; card_mask = gt_card ? gt_digit_mask : nothing, no_grad_card=no_grad_card, τ=τ, σ_min=σ_min, kwargs...)
     return x̂, μ_z, Σ_z, digit_mask, n̂_digits, n̂_points
 end
 
@@ -50,9 +51,10 @@ function encode(m::StructuredMnistBagVAE, x::AbstractArray{T,4}, x_mask::Abstrac
     return hz isa Tuple ? hz : (hz, nothing)
 end
 
-function decode(m::StructuredMnistBagVAE, z::AbstractArray{T,3}, n_digits::Int, n_points::Int; card_mask=nothing, no_grad_card::Bool=false) where T <: AbstractFloat
+function decode(m::StructuredMnistBagVAE, z::AbstractArray{T,3}, n_digits::Int, n_points::Int; card_mask=nothing, no_grad_card::Bool=false, τ=1f0, σ_min=0f0, kwargs...) where T <: AbstractFloat
     # outer level: n_digits digit embeddings; digit_mask = GT digit mask (teacher forcing) or predicted from n̂_digits
-    x̂, digit_mask, n̂_digits = decode(m.disc_bagvae, z, n_digits; card_mask=card_mask, no_grad_card=no_grad_card)  # (e_hdim*m_z, n_digits, bs)
+    # digit queries come from disc_bagvae.query_prior (randn or ConditionalMixtureOfGaussians); point queries below stay randn
+    x̂, digit_mask, n̂_digits = decode(m.disc_bagvae, z, n_digits; card_mask=card_mask, no_grad_card=no_grad_card, τ=T(τ), σ_min=T(σ_min), kwargs...)  # (e_hdim*m_z, n_digits, bs)
     bs = size(x̂, 3)
     dₕ = _inner_emb_dim(m)
     dmz = size(x̂, 1) ÷ dₕ
@@ -119,11 +121,11 @@ end
 `gt_card=true` (default) teacher-forces the digit count; `card_after_hm=true` keeps the point-count term out of the
 matching cost; `no_grad_card=true` trains the digit-count head without gradient into the latent.
 """
-function elbo_with_logging(model::StructuredMnistBagVAE, x::AbstractArray{T,4}, x_mask::AbstractArray{Bool,4}, distance::Function=chamfer_pairwise_distance; β::AbstractFloat=1f0, α₁::AbstractFloat=1f0, α₂::AbstractFloat=1f0, card_distance::Function=pairwise_lin_card_distance, card_after_hm::Bool=false, gt_card::Bool=true, no_grad_card::Bool=false, kwargs...) where T <: AbstractFloat
+function elbo_with_logging(model::StructuredMnistBagVAE, x::AbstractArray{T,4}, x_mask::AbstractArray{Bool,4}, distance::Function=chamfer_pairwise_distance; β::AbstractFloat=1f0, α₁::AbstractFloat=1f0, α₂::AbstractFloat=1f0, card_distance::Function=pairwise_lin_card_distance, card_after_hm::Bool=false, gt_card::Bool=true, no_grad_card::Bool=false, τ=1f0, σ_min=0f0, kwargs...) where T <: AbstractFloat
     _check_bag_loss_kwargs(kwargs)
     is_variational(model) || throw(ArgumentError("elbo_with_logging: deterministic (AE) StructuredMnistBagVAE has no KL term; use loss_with_logging"))
 
-    ŷ, μ_z, Σ_z, digit_mask, n̂_digits, n̂_points = model(x, x_mask; gt_card=gt_card, no_grad_card=no_grad_card)
+    ŷ, μ_z, Σ_z, digit_mask, n̂_digits, n̂_points = model(x, x_mask; gt_card=gt_card, no_grad_card=no_grad_card, τ=τ, σ_min=σ_min, kwargs...)
     ℒ_rec, ℒ_card_points, n_unmatched = _bag_matching_losses(ŷ, digit_mask, n̂_points, x, x_mask, distance; α₂=α₂, card_distance=card_distance, card_after_hm=card_after_hm)
     ℒ_card_digits, card_mae_digits = cardinality_loss(n̂_digits, _digit_mask(x_mask))
 
@@ -138,11 +140,11 @@ end
 `ℒ_rec + α₁ ℒ_card_digits + α₂ ℒ_card_points + γ ℒ_z`, `ℒ_z = mean(½ Σ_d z_d²)` (RAE latent penalty, same definition
 as in StructuredMnistHSQVAE; `γ = 0` default = pure AE). Only for `variational=false`; `β` from the trainer is ignored.
 """
-function loss_with_logging(model::StructuredMnistBagVAE, x::AbstractArray{T,4}, x_mask::AbstractArray{Bool,4}, distance::Function=chamfer_pairwise_distance; γ::AbstractFloat=0f0, α₁::AbstractFloat=1f0, α₂::AbstractFloat=1f0, card_distance::Function=pairwise_lin_card_distance, card_after_hm::Bool=false, gt_card::Bool=true, no_grad_card::Bool=false, kwargs...) where T <: AbstractFloat
+function loss_with_logging(model::StructuredMnistBagVAE, x::AbstractArray{T,4}, x_mask::AbstractArray{Bool,4}, distance::Function=chamfer_pairwise_distance; γ::AbstractFloat=0f0, α₁::AbstractFloat=1f0, α₂::AbstractFloat=1f0, card_distance::Function=pairwise_lin_card_distance, card_after_hm::Bool=false, gt_card::Bool=true, no_grad_card::Bool=false, τ=1f0, σ_min=0f0, kwargs...) where T <: AbstractFloat
     _check_bag_loss_kwargs(kwargs)
     is_variational(model) && throw(ArgumentError("loss_with_logging: variational StructuredMnistBagVAE; use elbo_with_logging"))
 
-    ŷ, z, _, digit_mask, n̂_digits, n̂_points = model(x, x_mask; gt_card=gt_card, no_grad_card=no_grad_card)
+    ŷ, z, _, digit_mask, n̂_digits, n̂_points = model(x, x_mask; gt_card=gt_card, no_grad_card=no_grad_card, τ=τ, σ_min=σ_min, kwargs...)
     ℒ_rec, ℒ_card_points, n_unmatched = _bag_matching_losses(ŷ, digit_mask, n̂_points, x, x_mask, distance; α₂=α₂, card_distance=card_distance, card_after_hm=card_after_hm)
     ℒ_card_digits, card_mae_digits = cardinality_loss(n̂_digits, _digit_mask(x_mask))
 
@@ -197,8 +199,11 @@ end
 ## Constructor
 
 function StructuredMnistBagVAE(; 
-    idim::Int, e_hdim::Int, e_pre_depth::Int, e_pma_heads::Int, e_pma_mz::Int, e_post_depth::Int, e_pma_attention_fn, dbv_emb_dim::Int, dbv_hdim::Int, dbv_depth::Int, dbv_indices::Int, dbv_heads::Int, dbv_pma_attention_fn, dbv_zdim::Int, dbv_n_attn_layers::Int, d_mha_layers::Int, d_heads::Int, o_hdim::Int, o_depth::Int, cp_pre_layers::Int, cp_layers::Int, activation=relu, output_activation=identity, e_pma_card_pooling::CD1=nothing, dbv_pma_card_pooling::CD2=nothing, e_dropout::Real=0.0, dbv_dropout::Real=0.0, cp_dropout::Real=0.0, cp_out_dim::Int=1, variational::Bool=true, kwargs...
+    idim::Int, e_hdim::Int, e_pre_depth::Int, e_pma_heads::Int, e_pma_mz::Int, e_post_depth::Int, e_pma_attention_fn, dbv_emb_dim::Int, dbv_hdim::Int, dbv_depth::Int, dbv_indices::Int, dbv_heads::Int, dbv_pma_attention_fn, dbv_zdim::Int, dbv_n_attn_layers::Int, d_mha_layers::Int, d_heads::Int, o_hdim::Int, o_depth::Int, cp_pre_layers::Int, cp_layers::Int, activation=relu, output_activation=identity, e_pma_card_pooling::CD1=nothing, dbv_pma_card_pooling::CD2=nothing, e_dropout::Real=0.0, dbv_dropout::Real=0.0, cp_dropout::Real=0.0, cp_out_dim::Int=1, variational::Bool=true,
+    query_prior="gaussian", n_codes::Int=64, qp_pre_layers::Int=1, qp_layers::Int=1, qp_hdim::Int=dbv_hdim, kwargs...
 ) where {CD1 <:Union{Nothing, Symbol, String}, CD2 <:Union{Nothing, Symbol, String}}
+    # query_prior ("gaussian" | "cmog") and n_codes, qp_* are passed to the inner DiscreteBagVAE (prior of the digit queries).
+    # Defaults = original model (randn digit queries).
 
     e_pma_card_pooling = isnothing(e_pma_card_pooling) ? nothing : Symbol(e_pma_card_pooling)
     dbv_pma_card_pooling = isnothing(dbv_pma_card_pooling) ? nothing : Symbol(dbv_pma_card_pooling)
@@ -222,7 +227,8 @@ function StructuredMnistBagVAE(;
     # second (outer) stage encoder, deep slot query encoder
     dbv = DiscreteBagVAE(;
         dₓ=dbv_emb_dim*e_pma_mz, dₕ=dbv_hdim, m_z=dbv_indices, d_z=dbv_zdim, n_heads=dbv_heads, pma_attention_fn=dbv_pma_attention_fn, n_layers=dbv_depth, att_layers=dbv_n_attn_layers, cp_layers=cp_layers, activation=activation, dropout=dbv_dropout, gaussian_mlp=variational, cp_pre_layers=cp_pre_layers, cp_out_dim=cp_out_dim,
-        card_pooling=dbv_pma_card_pooling
+        card_pooling=dbv_pma_card_pooling,
+        query_prior=Symbol(query_prior), n_codes=n_codes, qp_pre_layers=qp_pre_layers, qp_layers=qp_layers, qp_hdim=qp_hdim
     )
 
     decoder = CrossAttentionDecoder(
