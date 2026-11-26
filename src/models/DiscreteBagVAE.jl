@@ -9,11 +9,18 @@ end
 
 Flux.@layer DiscreteBagVAE
 
-function DiscreteBagVAE(dₓ::Int, dₕ::Int, m_z::Int, d_z::Int, n_heads::Int, n_layers::Int, att_layers::Int, cp_layers::Int, activation::Function=relu, dropout::Real=0.0, gaussian_mlp::Bool=true, cp_pre_layers::Int=1, cp_out_dim::Int=1; card_pooling::Union{Nothing, Symbol}=nothing, pma_attention_fn::Function=attention)
-    return DiscreteBagVAE(;dₓ=dₓ, dₕ=dₕ, m_z=m_z, d_z=d_z, n_heads=n_heads, pma_attention_fn=pma_attention_fn, n_layers=n_layers, att_layers=att_layers, cp_layers=cp_layers, activation=activation, dropout=dropout, gaussian_mlp=gaussian_mlp, cp_pre_layers=cp_pre_layers, cp_out_dim=cp_out_dim, card_pooling=card_pooling)
+
+function DiscreteBagVAE(dₓ::Int, dₕ::Int, m_z::Int, d_z::Int, n_heads::Int, n_layers::Int, att_layers::Int, cp_layers::Int, activation::Function=relu, dropout::Real=0.0, gaussian_mlp::Bool=true, cp_pre_layers::Int=1, cp_out_dim::Int=1; card_pooling::Union{Nothing, Symbol}=nothing, pma_attention_fn::Function=attention, qp_kwargs...)
+    return DiscreteBagVAE(;dₓ=dₓ, dₕ=dₕ, m_z=m_z, d_z=d_z, n_heads=n_heads, pma_attention_fn=pma_attention_fn, n_layers=n_layers, att_layers=att_layers, cp_layers=cp_layers, activation=activation, dropout=dropout, gaussian_mlp=gaussian_mlp, cp_pre_layers=cp_pre_layers, cp_out_dim=cp_out_dim, card_pooling=card_pooling, qp_kwargs...)
 end
 
-function DiscreteBagVAE(;dₓ::Int, dₕ::Int, m_z::Int, d_z::Int, n_heads::Int, pma_attention_fn::Function, n_layers::Int, att_layers::Int, cp_layers::Int, activation::Function=relu, dropout::Real=0.0, gaussian_mlp::Bool=true, cp_pre_layers::Int=1, cp_out_dim::Int=1, card_pooling::Union{Nothing, Symbol}=nothing)
+# query_prior kwargs (defaults = original model, i.e. queries ~ N(0, I) via MLUtils.randn_like):
+#   query_prior::Symbol = :gaussian  -> original;  :cmog -> ConditionalMixtureOfGaussians conditioned on z
+#   n_codes  = number of mixture components / learnable codes (K)       (only for :cmog)
+#   qp_layers, qp_hdim = depth / width of α_net (z -> K logits)           (only for :cmog)
+#   qp_pre_layers = depth of the MLP before PMA pooling in α_net          (only for :cmog with m_z > 1)
+function DiscreteBagVAE(;dₓ::Int, dₕ::Int, m_z::Int, d_z::Int, n_heads::Int, pma_attention_fn::Function, n_layers::Int, att_layers::Int, cp_layers::Int, activation::Function=relu, dropout::Real=0.0, gaussian_mlp::Bool=true, cp_pre_layers::Int=1, cp_out_dim::Int=1, card_pooling::Union{Nothing, Symbol}=nothing,
+    query_prior::Symbol=:gaussian, n_codes::Int=64, qp_pre_layers::Int=1, qp_layers::Int=1, qp_hdim::Int=dₕ)
 
     pool_fn = PMA(m_z, dₕ, n_heads; attention_fn=pma_attention_fn)
     pool_fn = isnothing(card_pooling) ? pool_fn :  CardinalityPooling(pool_fn, card_pooling)
@@ -25,7 +32,33 @@ function DiscreteBagVAE(;dₓ::Int, dₕ::Int, m_z::Int, d_z::Int, n_heads::Int,
         gaussian_mlp ? create_gaussian_mlp(dₕ + cfd, dₕ, n_layers, d_z, activation; softplus_=true, dropout=dropout) : create_mlp(dₕ + cfd, dₕ, n_layers, d_z, activation, dropout=dropout) 
     )
 
-    query_prior = MLUtils.randn_like
+    # prior for queries. :gaussian creates no parameters, so the RNG stream (init_seed) and the
+    # Flux.state tree are exactly those of the original model -> old checkpoints load unchanged.
+    query_prior = if query_prior == :gaussian
+        MLUtils.randn_like
+    elseif query_prior == :cmog
+        # α_net: z (d_z, m_z, bs) -> one logit vector per bag (n_codes, 1, bs), built like cardinality_head:
+        # m_z = 1: plain MLP on the single token; m_z > 1: pool the m_z tokens into one (PMA, single seed) first.
+        α_net = if m_z > 1
+            PoolEncoder(
+                create_mlp(d_z, qp_hdim, qp_pre_layers, qp_hdim, activation, dropout=dropout),
+                PMA(1, qp_hdim, n_heads),
+                create_mlp(qp_hdim, qp_hdim, qp_layers, n_codes, activation, out_identity=true, dropout=dropout)
+            )
+        else
+            create_mlp(d_z, qp_hdim, qp_layers, n_codes, activation, out_identity=true, dropout=dropout)
+        end
+        temporary_mog = MixtureOfGaussians(dₕ, n_codes, true; downscale=10f0, ϵ=1f-3) # random spherical initialization
+        #μ = randn(Float32, dₕ, n_codes, 1)                            # codebook, same scale as the old N(0, I) queries
+        #Σ = fill(Float32(log(exp(σ_init) - 1)), dₕ, n_codes, 1)       # inverse softplus -> softplus(Σ) == σ_init
+        μ = temporary_mog.μ .* Float32(sqrt(dₕ))
+        Σ = temporary_mog.Σ
+        ConditionalMixtureOfGaussians(α_net, μ, Σ)
+    else
+        throw(ArgumentError("DiscreteBagVAE: unknown query_prior=$(query_prior), expected :gaussian or :cmog"))
+    end
+
+
     z_to_kv = Flux.Dense(d_z, dₕ)
     decoder = TransformerDecoder(
         [MultiheadAttentionBlock(dₕ, n_heads; attention_fn=attention) for _ in 1:att_layers],
@@ -48,6 +81,14 @@ function DiscreteBagVAE(;dₓ::Int, dₕ::Int, m_z::Int, d_z::Int, n_heads::Int,
 
     return DiscreteBagVAE(encoder, query_prior, z_to_kv, decoder, output_head, cardinality_head)
 end
+
+# Query sampling, dispatched on the type of query_prior. Both methods swallow unrelated kwargs
+# (β, λ, ... forwarded from the loss), so the forward pass can pass everything through.
+#   function prior (original, MLUtils.randn_like): q ~ N(0, I), z is ignored
+sample_queries(qp::Function, z, h, n_slots::Int; kwargs...) = qp(h, (size(h, 1), n_slots, size(h, 3)))
+#   conditional MoG: component choice depends on z (d_z, m_z, bs); α_net pools it to (n_codes, 1, bs). τ, σ_min as in the prior
+sample_queries(qp::ConditionalMixtureOfGaussians, z, h, n_slots::Int; τ=1f0, σ_min=0f0, kwargs...) =
+    qp(z, n_slots; τ=τ, σ_min=σ_min)
 
 produce_z(x::Tuple{T, T}) where T <: AbstractArray = x[1] .+ x[2] .* MLUtils.randn_like(x[1])
 produce_z(x::AbstractArray) = x 
@@ -91,10 +132,10 @@ function pred_card_mask(n̂::AbstractArray{<:AbstractFloat,3}, n::Int, bs::Int)
 end
 
 
-function (m::DiscreteBagVAE)(x::AbstractArray{T,3}, x_mask::AbstractArray{Bool,3}; gt_card::Bool=true, no_grad_card::Bool=false) where T <: AbstractFloat
+function (m::DiscreteBagVAE)(x::AbstractArray{T,3}, x_mask::AbstractArray{Bool,3}; gt_card::Bool=true, no_grad_card::Bool=false, kwargs...) where T <: AbstractFloat
     hₑ = m.encoder(x, x_mask)                                     # (dₕ, m_z, bs) — mask padding out of the pooling attention
     z = produce_z(hₑ)                                            # (d_z, m_z, bs)
-    x̂, _, n̂ = decode(m, z, size(x, 2); card_mask = gt_card ? x_mask : nothing, no_grad_card=no_grad_card)
+    x̂, _, n̂ = decode(m, z, size(x, 2); card_mask = gt_card ? x_mask : nothing, no_grad_card=no_grad_card, kwargs...)
     return x̂, hₑ, n̂
 end
 
@@ -109,7 +150,7 @@ Used for training (via the forward pass), reconstruction from μ_z and generatio
 
 Returns `(x̂ (dₓ, n_slots, bs), query_mask (1, n_slots, bs), n̂ (1, 1, bs))`.
 """
-function decode(m::DiscreteBagVAE, z::AbstractArray{T,3}, n_slots::Int; card_mask=nothing, no_grad_card::Bool=false) where T <: AbstractFloat
+function decode(m::DiscreteBagVAE, z::AbstractArray{T,3}, n_slots::Int; card_mask=nothing, no_grad_card::Bool=false, σ_min=zero(T), kwargs...) where T <: AbstractFloat
     bs = size(z, 3)
     n̂ = m.cardinality_head(no_grad_card ? Zygote.dropgrad(z) : z)       # (1, 1, bs) — PoolEncoder head pools over the m_z tokens
     h = m.z_to_kv(z)                                             # (dₕ, m_z, bs)
@@ -121,7 +162,7 @@ function decode(m::DiscreteBagVAE, z::AbstractArray{T,3}, n_slots::Int; card_mas
     else
         card_mask
     end
-    q = m.query_prior(h, (size(h,1), n_slots, bs))               # (dₕ, n_slots, bs) - or this could be different prior
+    q = sample_queries(m.query_prior, z, h, n_slots; σ_min=σ_min, kwargs...)  # (dₕ, n_slots, bs)
     x̂ = m.decoder(q, h, query_mask)                              # (dₕ, n_slots, bs) — masked self/cross-attention over query slots
     x̂ = m.output_head(x̂)                                         # (dₓ, n_slots, bs)
     return x̂, query_mask, n̂
@@ -129,7 +170,7 @@ end
 
 # no_grad_card=true: the cardinality loss trains only the cardinality head, no gradient flows from it into z / the encoder
 function elbo_with_logging(model::DiscreteBagVAE, x::AbstractArray{T, 3}, x_mask::AbstractArray{Bool, 3}, logpdf::Function; β=1f0, λ=1f0, no_grad_card::Bool=false, kwargs...) where T <: AbstractFloat
-    x̂, hₑ, n̂ = model(x, x_mask; gt_card=true, no_grad_card=no_grad_card)  # training always decodes against ground-truth cardinality
+    x̂, hₑ, n̂ = model(x, x_mask; gt_card=true, no_grad_card=no_grad_card, kwargs...)  # training always decodes against ground-truth cardinality
     # without a gaussian encoder hₑ is a plain array, and destructuring it would silently take its first two elements
     hₑ isa Tuple || throw(ArgumentError("elbo_with_logging needs gaussian_mlp=true (got deterministic encoder output); use use_elbo=false"))
     μ_z, Σ_z = hₑ
@@ -150,7 +191,7 @@ function elbo_with_logging(model::DiscreteBagVAE, x::AbstractArray{T, 3}, x_mask
 end
 
 function loss_with_logging(model::DiscreteBagVAE, x::AbstractArray{T, 3}, x_mask::AbstractArray{Bool, 3}, logpdf::Function; λ=1f0, no_grad_card::Bool=false, kwargs...) where T <: AbstractFloat
-    x̂, _, n̂ = model(x, x_mask; gt_card=true, no_grad_card=no_grad_card)  # training always decodes against ground-truth cardinality
+    x̂, _, n̂ = model(x, x_mask; gt_card=true, no_grad_card=no_grad_card, kwargs...)  # training always decodes against ground-truth cardinality
     # reconstruction loss
     C = logpdf(x̂, x) # (N, N, BS)
     matched_indices, _ = Zygote.@ignore hungarian_match(C, x_mask, x_mask)
@@ -198,11 +239,13 @@ end
 
 
 function discretebagvae_constructor_from_named_tuple(; idim::Int, hdim::Int, heads::Int, zdim::Int, m_z::Int=1, n_layers::Int=3,
-    att_layers::Int=2, cp_layers::Int=3, cp_pre_layers::Int=1, activation=relu, dropout::Real=0.0, gaussian_mlp::Bool=true, card_pooling=nothing, init_seed=nothing, kwargs...)  # kwargs: other config keys (model_type, n_max, ...) are ignored
+    att_layers::Int=2, cp_layers::Int=3, cp_pre_layers::Int=1, activation=relu, dropout::Real=0.0, gaussian_mlp::Bool=true, card_pooling=nothing, init_seed=nothing,
+    query_prior="gaussian", n_codes::Int=64, qp_pre_layers::Int=1, qp_layers::Int=1, qp_hdim::Int=hdim, kwargs...)  # kwargs: other config keys (model_type, n_max, ...) are ignored
     activation = activation isa Function ? activation : eval(:($(Symbol(activation))))
     (init_seed !== nothing) ? Random.seed!(init_seed) : nothing
     card_pooling = isnothing(card_pooling) ? nothing : Symbol(card_pooling)
-    model = DiscreteBagVAE(idim, hdim, m_z, zdim, heads, n_layers, att_layers, cp_layers, activation, dropout, gaussian_mlp, cp_pre_layers, card_pooling=card_pooling)
+    model = DiscreteBagVAE(idim, hdim, m_z, zdim, heads, n_layers, att_layers, cp_layers, activation, dropout, gaussian_mlp, cp_pre_layers, card_pooling=card_pooling,
+        query_prior=Symbol(query_prior), n_codes=n_codes, qp_pre_layers=qp_pre_layers, qp_layers=qp_layers, qp_hdim=qp_hdim)
     (init_seed !== nothing) ? Random.seed!() : nothing
     return model
 end
@@ -244,3 +287,20 @@ function reconstruct_and_log(model::DiscreteBagVAE, x::AbstractArray{T,3}, x_mas
     end
     return x̂, ℒ, logs
 end
+
+
+## Possible regularization for MoG query prior
+# logits: (K, 1, bs) = model.query_prior.α_net(z)   — deterministic, no Gumbel noise
+function code_usage_terms(logits::AbstractArray{T}; ϵ=T(1e-8)) where T <: AbstractFloat
+    logp = logsoftmax(reshape(logits, size(logits, 1), :); dims=1)  # (K, bs), log p(i | z_b)
+    p    = exp.(logp)
+    p̄    = mean(p; dims=2)                                         # (K, 1), batch-averaged code usage
+    H_marg = -sum(p̄ .* log.(p̄ .+ ϵ))                               # high = all codes in use (max log K)
+    H_cond = -mean(sum(p .* logp; dims=1))                          # mean per-bag entropy
+    return H_marg, H_cond
+end
+
+# in elbo_with_logging / loss_with_logging:
+#H_marg, H_cond = code_usage_terms(m.query_prior.α_net(z))
+#ℒ_code = -(H_marg - γ * H_cond)   # γ = 0 → anti-collapse only; γ = 1 → -I(z; code)
+#ℒ = ℒ + η * ℒ_code

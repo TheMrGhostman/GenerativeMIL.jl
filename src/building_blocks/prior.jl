@@ -101,6 +101,32 @@ function MixtureOfGaussians(dim::Int, n_mixtures::Int, trainable::Bool=true; dow
 end
 
 """
+    _sample_mog(α_logits, μ, Σ, sample_size, batch_size; τ=1f0, σ_min=0f0)
+
+Shared sampling core for `MixtureOfGaussians` and `ConditionalMixtureOfGaussians`.
+Picks one component per (sample, batch) position via hard gumbel-softmax, then draws
+a reparametrized sample from it: z = μₖ + (softplus(Σₖ) + σ_min) ⋅ ϵ.
+
+`α_logits` has shape (K, ss, 1, bs); `μ`, `Σ` have shape (Ds, K, 1).
+`τ` must have the same eltype as `α_logits` (required by `gumbel_softmax`).
+"""
+function _sample_mog(α_logits, μ, Σ, sample_size, batch_size; τ=1f0, σ_min=0f0)
+    Ds, K, _ = size(μ)
+    αₒₕ = gumbel_softmax(α_logits; τ=τ, hard=true)
+    αₒₕ = permutedims(αₒₕ, (3, 2, 1, 4)) # (K, ss, 1, bs) -> (1, ss, K, bs)
+    μ = reshape(μ, (Ds, 1, K, 1)); # (Ds, K, 1) -> (Ds, 1, K, 1)
+    Σ = reshape(Σ, (Ds, 1, K, 1)); # (Ds, K, 1) -> (Ds, 1, K, 1)
+    # (1, ss, K, bs) * (Ds, 1, K, 1) -> (Ds, ss, K, bs) -> (Ds, ss, 1, bs) -> (Ds, ss, bs)
+    μ_mixed = reshape(sum(μ .* αₒₕ, dims=3), (:, sample_size, batch_size))
+    Σ_mixed = reshape(sum(Σ .* αₒₕ, dims=3), (:, sample_size, batch_size))
+    # samples from N(0,1) -> (Ds, ss, bs)
+    ϵ = MLUtils.randn_like(μ_mixed)
+    # (Ds, ss, bs) + (Ds, ss, bs) * (Ds, ss, bs) -> (Ds, ss, bs)
+    # σ_min = 0 (default) keeps the original unconditional MoG behaviour exactly
+    return μ_mixed .+ (softplus.(Σ_mixed) .+ σ_min) .* ϵ
+end
+
+"""
     (MoG::MixtureOfGaussians)(sample_size, batch_size)
 
 Sample from mixture of Gaussians.
@@ -113,29 +139,8 @@ Selects component via gumbel-softmax, then samples from selected Gaussians.
 # Returns
 - `AbstractArray`: samples of shape (Ds, sample_size, batch_size).
 """
-function (MoG::MixtureOfGaussians)(sample_size::Int, batch_size::Int)
-    Ds, K, _ = size(MoG.μ)
-    # Match the PyTorch path without hold_seed: draw one component per sample and batch element.
-    # We expand logits first so gumbel_softmax sees independent Gumbel noise at every (sample, batch) position.
-    α_logits = repeat(reshape(MoG.α, (K, 1, 1, 1)), 1, sample_size, 1, batch_size)
-    αₒₕ = gumbel_softmax(α_logits, hard=true)
-    αₒₕ = permutedims(αₒₕ, (3, 2, 1, 4))  # (K, ss, 1, bs) -> (1, ss, K, bs)
+(MoG::MixtureOfGaussians)(ss::Int, bs::Int) = _sample_mog(repeat(reshape(MoG.α, (:, 1, 1, 1)), 1, ss, 1, bs), MoG.μ, MoG.Σ, ss, bs)
 
-    μ = reshape(MoG.μ, (Ds, 1, K, 1)) # (Ds, K, 1) -> (Ds, 1, K, 1)
-    Σ = reshape(MoG.Σ, (Ds, 1, K, 1)) # (Ds, K, 1) -> (Ds, 1, K, 1)
-
-    # (1, ss, K, bs) * (Ds, 1, K, 1) -> (Ds, ss, K, bs) -> (Ds, ss, 1, bs) -> (Ds, ss, bs)
-    #μ = Flux.sum( μ .* αₒₕ  , dims=3)[:,:,1,:] 
-    #Σ = Flux.sum( Σ .* αₒₕ  , dims=3)[:,:,1,:] 
-    μ_mixed = reshape(Flux.sum(μ .* αₒₕ, dims=3), (:, sample_size, batch_size))
-    Σ_mixed = reshape(Flux.sum(Σ .* αₒₕ, dims=3), (:, sample_size, batch_size))
-
-    # samples from N(0,1) -> (Ds, ss, bs)
-    ϵ = MLUtils.randn_like(μ_mixed)
-    # (Ds, ss, bs) + (Ds, ss, bs) * (Ds, ss, bs) -> (Ds, ss, bs)
-    z = μ_mixed .+ Flux.softplus.(Σ_mixed) .* ϵ
-    return z
-end
 
 """
     gumbel_softmax(logits; τ=1.0, hard=false, ϵ=1e-10)
@@ -167,6 +172,54 @@ function gumbel_softmax(logits::AbstractArray{T}; τ::T=1f0, hard::Bool=false, �
         # Straight-through estimator: forward returns one-hot, backward uses soft gradient
         return y + Zygote.ignore(y_hard - y)
     end
+end
+
+"""
+    ConditionalMixtureOfGaussians{A3, N}
+
+Mixture of Gaussians whose mixture weights depend on a latent z:
+p(x | z) = ∑ₖ αₖ(z) ⋅ N(x | μₖ, Σₖ), with αₖ(z) = softmax(α_net(z))ₖ.
+The component means μ act as a learnable codebook of queries/slots.
+
+# Fields
+- `α_net::N`: maps z (zdim, bs) -> logits (K, bs), e.g. `Dense` or a small MLP.
+- `μ::A3`: component means ("codebook"), shape `(Ds, K, 1)`.
+- `Σ::A3`: component log-stds (pre-softplus), shape `(Ds, K, 1)`.
+"""
+struct ConditionalMixtureOfGaussians{A3, N} <: AbstractPriorDistribution
+    α_net::N      # z (zdim, bs) -> logits (K, bs), e.g. Dense or a small MLP
+    μ::A3         # (Ds, K, 1)  — the learned "codebook"
+    Σ::A3         # (Ds, K, 1)
+end
+
+Flux.@layer ConditionalMixtureOfGaussians
+
+"""
+    (c::ConditionalMixtureOfGaussians)(z, sample_size; τ=1, σ_min=0)
+
+Draw `sample_size` points per batch element, components chosen by gumbel-softmax
+(straight-through) from α(z). For variable cardinality, use `sample_size = n_max` and mask.
+
+# Arguments
+- `z::AbstractArray{T}`: latent, shape (zdim, bs) (last dim = batch).
+- `sample_size::Int`: number of samples per batch element.
+- `τ`: gumbel-softmax temperature (converted to `T`).
+- `σ_min`: floor on the component std; > 0 keeps duplicates of one code distinguishable.
+
+# Returns
+- `AbstractArray{T}`: samples of shape (Ds, sample_size, bs).
+"""
+function (c::ConditionalMixtureOfGaussians)(z::AbstractArray{T}, ss::Int; τ=one(T), σ_min=zero(T)) where T <: AbstractFloat
+    K, bs = size(c.μ, 2), size(z)[end]
+    logits = repeat(reshape(c.α_net(z), (K, 1, 1, bs)), 1, ss, 1, 1)
+    return _sample_mog(logits, c.μ, c.Σ, ss, bs; τ=T(τ), σ_min=T(σ_min))
+end
+
+function (c::ConditionalMixtureOfGaussians)(z::AbstractArray{T}, dims::Tuple{Int, Int, Int}; τ=one(T), σ_min=zero(T)) where T <: AbstractFloat
+    dₕ, ss, bs = dims
+    K = size(c.μ, 2)
+    logits = repeat(reshape(c.α_net(z), (K, 1, 1, bs)), 1, ss, 1, 1)
+    return _sample_mog(logits, c.μ, c.Σ, ss, bs; τ=T(τ), σ_min=T(σ_min))
 end
 
 """
@@ -232,3 +285,4 @@ function (cgp::ConstGaussPrior)(h::AbstractArray{T}) where T
     end
     return repeat(cgp.μ, 1, 1, bs), repeat(Flux.softplus.(cgp.Σ), 1, 1, bs)
 end
+

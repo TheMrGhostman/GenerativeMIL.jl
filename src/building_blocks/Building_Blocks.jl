@@ -11,7 +11,7 @@ export MultiheadAttention, attention, slot_attention, additive_masking, multipli
 
 include("prior.jl")
 export sample_sphere, gumbel_softmax
-export MixtureOfGaussians, ConstGaussPrior
+export MixtureOfGaussians, ConditionalMixtureOfGaussians, ConstGaussPrior
 
 include("transformer_blocks.jl")
 export MultiheadAttentionBlock, InducedSetAttentionBlock, InducedSetAttentionHalfBlock
