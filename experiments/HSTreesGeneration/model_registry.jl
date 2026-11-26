@@ -15,11 +15,28 @@ const MODEL_CONSTRUCTORS = Dict(
     "structured_mnist_hsqae" => (; variational=false, kw...) -> (variational === false ||
         throw(ArgumentError("model_type structured_mnist_hsqae is the AE; don't set variational")); StructuredMnistHSQVAE(; kw..., variational=false)),
     # StructuredMnistBagVAE (hierarchical DiscreteBagVAE, no slot-query middle / existence head): same VAE/AE switch.
-    "structured_mnist_bagvae" => (; variational=true, kw...) -> (variational === true ||
-        throw(ArgumentError("model_type structured_mnist_bagvae is the VAE; use model_type structured_mnist_bagae for the AE")); StructuredMnistBagVAE(; kw...)),
-    "structured_mnist_bagae" => (; variational=false, kw...) -> (variational === false ||
-        throw(ArgumentError("model_type structured_mnist_bagae is the AE; don't set variational")); StructuredMnistBagVAE(; kw..., variational=false)),
+    # query_prior is fixed by the model_type (gaussian here, cmog below), so a run can't land in the wrong folder.
+    "structured_mnist_bagvae" => (; variational=true, query_prior="gaussian", kw...) -> (variational === true ||
+        throw(ArgumentError("model_type structured_mnist_bagvae is the VAE; use model_type structured_mnist_bagae for the AE"));
+        _check_query_prior(query_prior, "gaussian", "structured_mnist_bagvae"); StructuredMnistBagVAE(; kw...)),
+    "structured_mnist_bagae" => (; variational=false, query_prior="gaussian", kw...) -> (variational === false ||
+        throw(ArgumentError("model_type structured_mnist_bagae is the AE; don't set variational"));
+        _check_query_prior(query_prior, "gaussian", "structured_mnist_bagae"); StructuredMnistBagVAE(; kw..., variational=false)),
+    # MQ-BagVAE (Mixture-Query BagVAE): StructuredMnistBagVAE whose digit queries ~ ConditionalMixtureOfGaussians
+    # (query_prior "cmog"), mixture weights α(z) from the bag latent, component chosen per query by straight-through
+    # gumbel-softmax. model keys: n_codes (K), qp_pre_layers, qp_layers, qp_hdim; loss_kwargs: τ (gumbel temperature),
+    # σ_min (std floor).
+    "structured_mnist_mqbagvae" => (; variational=true, query_prior="cmog", kw...) -> (variational === true ||
+        throw(ArgumentError("model_type structured_mnist_mqbagvae is the VAE; use model_type structured_mnist_mqbagae for the AE"));
+        _check_query_prior(query_prior, "cmog", "structured_mnist_mqbagvae"); StructuredMnistBagVAE(; kw..., query_prior="cmog")),
+    "structured_mnist_mqbagae" => (; variational=false, query_prior="cmog", kw...) -> (variational === false ||
+        throw(ArgumentError("model_type structured_mnist_mqbagae is the AE; don't set variational"));
+        _check_query_prior(query_prior, "cmog", "structured_mnist_mqbagae"); StructuredMnistBagVAE(; kw..., variational=false, query_prior="cmog")),
 )
+
+# a query_prior in the config must agree with the one the model_type implies (it may also be left out)
+_check_query_prior(given, expected, model_type) = string(given) == expected ||
+    throw(ArgumentError("model_type $model_type uses query_prior \"$expected\", but the config sets query_prior \"$given\""))
 
 function build_model(model_type::AbstractString, model_cfg; data_dims...)
     key = lowercase(model_type)
