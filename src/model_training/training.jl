@@ -254,7 +254,10 @@ function train_model!(
             β = β_scheduler(epoch)
             # 6b) learning rate scheduler
             if !isnothing(lr_scheduler)
-                ηₙ = lr_scheduler(epoch) 
+                # same number type as the optimiser's eta: adjust! rebuilds the rule with the new eta, and a rule of
+                # another type (e.g. AdamW{Float32} from a Float32 schedule vs AdamW{Float64} built from a YAML Float64
+                # lr) can't be stored in the existing state tree -> MethodError(convert, ...) (fixed 2026-12-01)
+                ηₙ = oftype(optimiser.eta, lr_scheduler(epoch))
                 Optimisers.adjust!(opt, ηₙ)
                 push!(history, :η, ηₙ)
                 η = ηₙ
