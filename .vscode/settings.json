@@ -1,5 +1,5 @@
 {
     "C_Cpp.dimInactiveRegions": false,
     "jupyter.kernels.filter": [],
-    "julia.environmentPath": "${env:HOME}/.julia/environments/v1.12"
+    "julia.environmentPath": "/Users/ghosty/AI_Center/GenerativeMIL.jl/dev/setvae_debugging"
 }
