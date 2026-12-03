@@ -1,6 +1,6 @@
 using Revise
 using DrWatson
-using Pkg; Pkg.activate("/home/zorekmat/MIL/GenerativeMIL/experiments/VisualizationAndUnderstanding")
+using Pkg; Pkg.activate("/home/zorekmat/MIL/GenerativeMIL/VisualizationAndUnderstanding")
 
 
 using Random
