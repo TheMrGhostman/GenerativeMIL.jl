@@ -11,7 +11,7 @@ export MultiheadAttention, attention, slot_attention, additive_masking, multipli
 
 include("prior.jl")
 export sample_sphere, gumbel_softmax
-export MixtureOfGaussians, ConstGaussPrior
+export MixtureOfGaussians, ConditionalMixtureOfGaussians, ConstGaussPrior
 
 include("transformer_blocks.jl")
 export MultiheadAttentionBlock, InducedSetAttentionBlock, InducedSetAttentionHalfBlock
@@ -25,7 +25,10 @@ export ActNorm, Invertible1x1Conv, ConcatSquashDense #AffineCoupling TODO finish
 
 include("pooling_layers.jl")
 export AbstractPooling
-export AttentionPooling, PMA, PoolEncoder
+export AttentionPooling, PMA, PoolEncoder, CardinalityPooling
+
+include("transformer_decoders.jl")
+export CrossAttentionDecoder, TransformerDecoder
 
 include("show_methods.jl")
 

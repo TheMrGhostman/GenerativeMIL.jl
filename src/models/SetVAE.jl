@@ -245,6 +245,39 @@ function (svae::SetVAE)(x::AbstractArray{T}, x_mask::Mask=nothing; β::BetaArg=1
 end
 
 
+"""
+`generate_samples(model::SetVAE, cardinality::Int, num_samples::Int=10)`
+
+Generate new sets from the prior: initial set from the MoG prior, then every decoder layer samples
+its latent from the prior `p(z | h)` (no encoder, no posterior correction).
+
+Arguments (positional):
+- `model`: trained `SetVAE`.
+- `cardinality`: number of points per generated set.
+- `num_samples`: number of generated sets (default `10`).
+
+Returns:
+- `x̂`: generated sets `(d, cardinality, num_samples)`.
+- `zs`: vector of per-layer latent samples (same order as `model.decoder.layers`), each `(zdim, m, num_samples)`.
+
+Notes:
+- Runs in test mode (like `reconstruct`) and switches the model back to train mode afterwards.
+"""
+function generate_samples(model::SetVAE, cardinality::Int, num_samples::Int=10)
+    Flux.testmode!(model, true)
+    try
+        x̂ = model.prior(cardinality, num_samples)  # Sample from the prior
+        x̂ = model.decoder.expansion(x̂)  # Expand to the appropriate dimension
+        zs = Vector{typeof(x̂)}(undef, length(model.decoder.layers))
+        for (i, layer) in enumerate(model.decoder.layers)
+            x̂, _, _, zs[i] = layer(x̂)  # Pass through each layer, keep its latent sample
+        end
+        return model.decoder.reduction(x̂), zs
+    finally
+        Flux.testmode!(model, false)
+    end
+end
+
 
 
 """
@@ -303,7 +336,7 @@ function elbo_with_logging(model::SetVAE, x::AbstractArray{T,3}, logpdf::MMD_EMA
 end
 
 """
-`elbo_with_logging(model::SetVAE, x::AbstractArray{T,3}, x_mask::AbstractArray{Bool,3}, logpdf::Function=masked_chamfer_distance; β::BetaArg=1f0, kwargs...) where T <: AbstractFloat`
+`elbo_with_logging(model::SetVAE, x::AbstractArray{T,3}, x_mask::AbstractArray{Bool,3}, logpdf::Function=chamfer_distance; β::BetaArg=1f0, kwargs...) where T <: AbstractFloat`
 
 Compute ELBO and logging values for masked batches with generic loss function.
 
@@ -311,7 +344,7 @@ Arguments (positional):
 - `model`: SetVAE instance.
 - `x`: input batch `(d, n, bs)`.
 - `x_mask`: boolean mask `(1, n, bs)` indicating which points are valid.
-- `logpdf`: masked reconstruction loss function (default `masked_chamfer_distance`).
+- `logpdf`: masked reconstruction loss function (default `chamfer_distance`).
 
 Keyword arguments:
 - `β`: scalar or per-layer KL weights.
@@ -321,7 +354,7 @@ Returns:
 - Total loss `ℒ = ℒ_rec + ℒₖₗ`.
 - Named tuple with keys `ℒ`, `ℒ_rec`, `ℒₖₗ`, `ℒₖₗₛ`, `β`.
 """
-function elbo_with_logging(model::SetVAE, x::AbstractArray{T,3}, x_mask::AbstractArray{Bool, 3}, logpdf::Function=masked_chamfer_distance; β::BetaArg=1f0, kwargs...) where T <: AbstractFloat
+function elbo_with_logging(model::SetVAE, x::AbstractArray{T,3}, x_mask::AbstractArray{Bool, 3}, logpdf::Function=chamfer_distance; β::BetaArg=1f0, kwargs...) where T <: AbstractFloat
     x̂, ℒₖₗ, ℒₖₗₛ, _ = model(x, x_mask; β=β)
     ℒ_rec = logpdf(x̂, x, x_mask, x_mask)
     ℒ = ℒ_rec + ℒₖₗ
@@ -370,7 +403,7 @@ Arguments (positional):
 - `model`: SetVAE instance.
 - `batch`: tuple `(X, X_mask)` where X is `(d, n, bs)` and X_mask is `(1, n, bs)` boolean.
 - `opt`: optimizer state returned by `Optimisers.setup(rule, model)`.
-- `logpdf`: masked reconstruction loss function (e.g., `masked_chamfer_distance`).
+- `logpdf`: masked reconstruction loss function (e.g., `chamfer_distance`).
 - `device`: device transfer function (default `cpu`; e.g., `gpu`, `identity`, ...).
 
 Keyword arguments:

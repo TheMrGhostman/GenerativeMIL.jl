@@ -257,6 +257,17 @@ function on_fly_collate_fn(batch::Vector{Tuple{X, Y}}) where {X <: AbstractArray
 end
 
 """
+    masked_digit_collate_fn(batch)
+
+Collate function for on-the-fly sampled single digits with a point mask (`load_mnist` with
+`cardinality_count = :unbalanced`): observations `(x (D, N, 1), mask (1, N, 1), label::Int)` -> `(x (D, N, BS),
+mask (1, N, BS), labels (BS,))`.
+"""
+function masked_digit_collate_fn(batch::Vector{Tuple{X, M, Y}}) where {X <: AbstractArray{<:AbstractFloat, 3}, M <: AbstractArray{Bool, 3}, Y <: Int}
+    return cat(getindex.(batch, 1)...; dims=3), cat(getindex.(batch, 2)...; dims=3), collect(getindex.(batch, 3))
+end
+
+"""
     bag_collate_fn(batch)
 
 Collate function for on-the-fly sampled "bag of point clouds" batches (see
@@ -311,6 +322,44 @@ function bag_collate_fn(batch::Vector{Tuple{X, M}}) where {X <: AbstractArray{<:
         copyto!(@view(mask[:, :, :, i]), m)
     end
     return (x, mask)
+end
+
+"""
+    bag_collate_fn(batch)
+
+Variants of [`bag_collate_fn`](@ref) for bags of plain (non-point-cloud) elements, e.g.
+one-hot categorical bags from `load_bag_digits`/`sample_one_digit_bag`.
+
+# Arguments
+- `batch`: vector of tuples `(data, mask)` or `(data, mask, labels)` where `data` has shape
+  `(D, N)`, `mask` has shape `(1, N)`, and `labels` is a variable-length vector.
+
+# Returns
+- Tuple `(x, mask)` or `(x, mask, labels)` where `x` has shape `(D, N, BS)`, `mask` has shape
+  `(1, N, BS)`, and `labels` is a `Vector` of the per-bag label vectors (lengths differ, so
+  they are not stacked).
+"""
+function bag_collate_fn(batch::Vector{Tuple{X, M}}) where {X <: AbstractMatrix{<:AbstractFloat}, M <: AbstractMatrix{Bool}}
+    data1, mask1 = batch[1]
+    BS = length(batch)
+    x = Array{eltype(data1)}(undef, size(data1)..., BS)
+    mask = Array{Bool}(undef, size(mask1)..., BS)
+    @inbounds for (i, (data, m)) in pairs(batch)
+        copyto!(@view(x[:, :, i]), data)
+        copyto!(@view(mask[:, :, i]), m)
+    end
+    return (x, mask)
+end
+
+function bag_collate_fn(batch::Vector{Tuple{X, M, L}}) where {X <: AbstractMatrix{<:AbstractFloat}, M <: AbstractMatrix{Bool}, L <: AbstractVector{Int}}
+    x, mask = bag_collate_fn([(data, m) for (data, m, _) in batch])
+    return (x, mask, [l for (_, _, l) in batch])
+end
+
+# topic bags (`load_topic_bags`): (data, mask, labels, topic) -> (x, mask, labels, topics::Vector{Int})
+function bag_collate_fn(batch::Vector{Tuple{X, M, L, Int}}) where {X <: AbstractMatrix{<:AbstractFloat}, M <: AbstractMatrix{Bool}, L <: AbstractVector{Int}}
+    x, mask = bag_collate_fn([(data, m) for (data, m, _, _) in batch])
+    return (x, mask, [l for (_, _, l, _) in batch], [t for (_, _, _, t) in batch])
 end
 
 

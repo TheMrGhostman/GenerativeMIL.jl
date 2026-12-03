@@ -21,12 +21,15 @@ kl_divergence(μ::AT, Σ::AT, Δμ::AT, ΔΣ::AT) where {T <: AbstractFloat, AT<
 l2(x,y) = sum(abs2, x .- y)
 export kl_divergence
 
+include("pairwise_sqdist_batched.jl")
+
 include("chamfer_distance.jl")
 export chamfer_distance
 include("density_aware_chamfer_distance.jl")
 export density_aware_chamfer_distance
-include("masked_chamfer_distance.jl")
-export chamfer_distance, masked_chamfer_distance, masked_chamfer_distance_cpu
+# masked_chamfer_distance.jl (old per-bag loop) is no longer part of the package: the masked Chamfer is now vectorised in
+# chamfer_distance.jl (same names). The old file is kept only as a reference for test/chamfer_distance_masked_cpu_gpu.jl.
+#include("masked_chamfer_distance.jl")
 include("maximum_mean_discrepancy.jl")
 export maximum_mean_discrepancy
 include("mmd_ema_update.jl")
@@ -36,7 +39,9 @@ export sinkhorn_divergence_loss
 include("chamfer_pairwise_distance.jl")
 export chamfer_pairwise_distance
 include("hungarian_matching.jl")
-export hungarian_matching_loss, hungarian_match
+export hungarian_matching_loss, hungarian_match, pairwise_logitcrossentropy
+include("cardinality_distances.jl")
+export pairwise_lin_card_distance
 
 
 

@@ -42,10 +42,17 @@ export VQ_PoolAE, VGQ_PoolAE, loss_gradient, loss_ema
 export vgq_poolae_constructor_from_named_tuple, vgq_poolae_constructor_from_named_tuple
 
 include("DeepSlotQuaryVAE.jl")
-export DeepSlotQueryVAE
+export DeepSlotQueryVAE, dsqvae_constructor_from_named_tuple
 
 include("HierarchicalSlotQueryVAE.jl")
 export HierarchicalSlotQueryVAE
 
+include("DiscreteBagVAE.jl")
+export DiscreteBagVAE, discretebagvae_constructor_from_named_tuple
+
+include("HSTreeSpecialized/HSTreeModels.jl")
+
+
 # common exports 
 export elbo_with_logging, optim_step, valid_step, reconstruct_and_log, reconstruct
+export decode  # decoder half of DiscreteBagVAE / DeepSlotQueryVAE (latent z -> slots)

@@ -1,3 +1,6 @@
+# NOT INCLUDED IN GenerativeMIL ANY MORE (see src/losses/Losses.jl). Old loop-based masked Chamfer, kept only as a
+# reference implementation for test/chamfer_distance_masked_cpu_gpu.jl. The package version lives in chamfer_distance.jl.
+
 """
     _unmask(x, mask)
 
@@ -99,26 +102,6 @@ The result is averaged over the batch dimension.
 """
 function masked_chamfer_distance(x::AbstractArray{T,3}, y::AbstractArray{T,3}, x_mask::AbstractArray{Bool,3}, y_mask::AbstractArray{Bool,3}) where T<:AbstractFloat
     return _masked_chamfer_distance_batched(x, y, x_mask, y_mask)
-end
-
-
-"""
-    chamfer_distance(x, y, x_mask)
-
-Masked Chamfer distance wrapper for the single-mask case.
-"""
-function chamfer_distance(x::AbstractArray{T,3}, y::AbstractArray{T,3}, x_mask::AbstractArray{Bool,3}) where T <: AbstractFloat
-    return masked_chamfer_distance(x, y, x_mask)
-end
-
-
-"""
-    chamfer_distance(x, y, x_mask, y_mask)
-
-Masked Chamfer distance wrapper for the two-mask case.
-"""
-function chamfer_distance(x::AbstractArray{T,3}, y::AbstractArray{T,3}, x_mask::AbstractArray{Bool,3}, y_mask::AbstractArray{Bool,3}) where T <: AbstractFloat
-    return masked_chamfer_distance(x, y, x_mask, y_mask)
 end
 
 

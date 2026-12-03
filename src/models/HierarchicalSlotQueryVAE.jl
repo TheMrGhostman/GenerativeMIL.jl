@@ -1,32 +1,3 @@
-struct CrossAttentionDecoder{CA<:Vector{<:MultiheadAttentionBlock}}
-    cross_attns::CA
-end
-
-Flux.@layer CrossAttentionDecoder
-
-function (m::CrossAttentionDecoder)(x::AbstractArray{T}, z::AbstractArray{T}) where T <: AbstractFloat
-    for ca in m.cross_attns
-        x = ca(x, z)
-    end
-    return x
-end
-
-struct TransformerDecoder{SA<:Vector{<:MultiheadAttentionBlock}, CA<:Vector{<:MultiheadAttentionBlock}}
-    self_attns::SA
-    cross_attns::CA
-end
-
-Flux.@layer TransformerDecoder
-
-function (m::TransformerDecoder)(x::AbstractArray{T}, z::AbstractArray{T}) where T <: AbstractFloat
-    for (sa, ca) in zip(m.self_attns, m.cross_attns)
-        x = sa(x)
-        x = ca(x, z)
-    end
-    return x
-end
-
-
 struct HierarchicalSlotQueryVAE{E<:PoolEncoder, DSQ<:DeepSlotQueryVAE, D, O} <: AbstractGenModel
     encoder::E
     deep_slot_query::DSQ
@@ -41,7 +12,7 @@ function (m::HierarchicalSlotQueryVAE)(x::AbstractArray{T,4}, x_mask::AbstractAr
     dₓ, n, l, bs = size(x)
     x_reshaped = reshape(x, dₓ, n, l*bs) # (dₓ, n, l*bs)
 
-    h = m.encoder(x_reshaped) #TODO: correct masking and add mask here
+    h = m.encoder(x_reshaped) #NOTE: I do not have to add mask here! since l became part of batch size, attention or pooling will ignore it as both are interested in first 2 dimensions. 
     h = multiplicative_masking(reshape(h, :, 1, l, bs), x_mask) # 1 is because m_z of PMA is 1 for this version of encoder
     h = dropdims(h, dims=2) # (hidden, l, bs)
     h_mask = isnothing(x_mask) ? nothing : dropdims(x_mask, dims=2) # (1, l, bs)
@@ -128,13 +99,14 @@ function HierarchicalSlotQueryVAE(;
     # second (inner) stage decoder, deep slot query decoder
     dsq_self_attns  = [MultiheadAttentionBlock(dsq_hdim, dsq_heads; attention_fn=attention) for _ in 1:dsq_n_attn_layers]
     dsq_cross_attns = [MultiheadAttentionBlock(dsq_hdim, dsq_heads; attention_fn=attention) for _ in 1:dsq_n_attn_layers]
+    dsq_decoder = TransformerDecoder(dsq_self_attns, dsq_cross_attns)
 
     dsq_output_head = Flux.Dense(dsq_hdim, dsq_emb_dim)
     dsq_exist_head  = Flux.Dense(dsq_hdim, 1)
 
     dsq_queries = randn(Float32, dsq_hdim, dsq_n_slots)
 
-    dsq = DeepSlotQueryVAE(dsq_encoder, dsq_prior, dsq_z_to_hidden, dsq_self_attns, dsq_cross_attns, dsq_output_head, dsq_exist_head, dsq_queries)
+    dsq = DeepSlotQueryVAE(dsq_encoder, dsq_prior, dsq_z_to_hidden, dsq_decoder, dsq_output_head, dsq_exist_head, dsq_queries)
 
     decoder = CrossAttentionDecoder(
         [MultiheadAttentionBlock(dsq_emb_dim, d_heads; activation=activation, attention_fn=attention) for _ in 1:d_mha_layers]
@@ -145,21 +117,25 @@ function HierarchicalSlotQueryVAE(;
     return HierarchicalSlotQueryVAE(encoder, dsq, decoder, output)
 end
 
-function build_hierarchical_slot_query_vae(D, M, BS)
-    # D: data dimension
-    # N: number of points per bag
-    # L: number of bags
-    # M: number of slots
-    # BS: batch size
 
-    prepool = Flux.Dense(D, 16, relu)
-    pooling = PMA(1, 16, 4; attention_fn = slot_attention) # m_z induced points -> Z is a set of m_z tokens, not one vector
-    postpool = Flux.Dense(16, 16, relu)
-    encoder = PoolEncoder(prepool, pooling, postpool)
+"""
+`migrate_dsq_state(dsq_state::NamedTuple)`
 
-    deep_slot_query = DeepSlotQueryVAE(16, 64, 4, M, 16, 2, 2)
-
-    decoder = MultiheadAttentionBlock(16, 4; activation=relu, attention_fn=attention)
-    output = Flux.Dense(16, D)
-
+Old (pre-refactor) `deep_slot_query` state had `self_attns`/`cross_attns` as flat sibling
+keys. The current `DeepSlotQueryVAE` nests them under a single `decoder` (`TransformerDecoder`)
+field instead. Re-nests an old state into the new shape; a no-op if the state is already in the
+new shape (already has a `decoder` key).
+"""
+function migrate_dsq_state(dsq_state::NamedTuple)
+    haskey(dsq_state, :decoder) && return dsq_state
+    return (
+        encoder = dsq_state.encoder,
+        prior = dsq_state.prior,
+        z_to_hidden = dsq_state.z_to_hidden,
+        decoder = (self_attns = dsq_state.self_attns, cross_attns = dsq_state.cross_attns),
+        output_head = dsq_state.output_head,
+        exist_head = dsq_state.exist_head,
+        queries = dsq_state.queries,
+    )
 end
+
