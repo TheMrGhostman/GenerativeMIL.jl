@@ -8,6 +8,7 @@ _mnist_natural_path() = datadir("datasets/mnist_pc/mnist_4x_point_clouds_all_vec
 _modelnet10_flux3d_path(npoints) = datadir("datasets/modelnet10_flux3d/modelnet10_$(npoints).h5")
 _modelnet10_path(balanced=false) = datadir("datasets/modelnet10/modelnet10_selected_" * (balanced ? "balanced" : "unbalanced") * "_8196.jls")
 _shapenet_class_15K_path(classname::AbstractString) = datadir("datasets/shapenetcore/$(classname)_15K.jls")
+_graph_egobags_path(name::AbstractString, max_nodes::Int) = datadir("datasets/graph_egobags/$(name)_egobags_maxnodes$(max_nodes).json")
 
 
 #include("grayscale2pointcloud.jl")
@@ -24,9 +25,11 @@ include("datasets/bag_digits.jl")    # load_bag_digits
 include("datasets/shapenet.jl")      # load_shapenet_class, load_shapenet_multiple_classes
 include("datasets/modelnet.jl")      # load_modelnet10, load_modelnet10_flux3d
 include("datasets/topic_bags.jl")    # topic_bags dataset: load_topic_bags + exact likelihood
+include("datasets/graph_egobags.jl") # load_graph_egobags (TUDataset graphs as bags of ego-bags: proteins)
 include("load_datasets.jl")
 export load_modelnet10, load_mnist, load_mnist_clock, load_mnist_clock_unbalanced, load_shapenet_class, load_shapenet_multiple_classes, create_dataloaders
 export sample_one_bag
+export load_graph_egobags
 
 
 export load_topic_bags, sample_one_topic_bag, topic_bags_logpdf, topic_bags_posterior, topic_bags_counts, TOPIC_BAGS_TOPICS, TOPIC_BAGS_NAMES

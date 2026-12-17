@@ -10,6 +10,7 @@ Dispatch dataset loading based on dataset name.
 - `name`: dataset identifier.
     - `"modelnet10"` -> [`load_modelnet10`](@ref)
     - `"mnist"` -> [`load_mnist`](@ref)
+    - `"proteins"` -> [`load_graph_egobags`](@ref)
 - `args...`, `kwargs...`: forwarded to the selected loader.
 
 # Returns
@@ -37,6 +38,8 @@ function load_dataset(name::String, args...; kwargs...)
         return load_bag_digits(args...; kwargs...)
     elseif name == "topic_bags"
         return load_topic_bags(args...; kwargs...)
+    elseif name == "proteins"
+        return load_graph_egobags(args...; kwargs..., type="PROTEINS")  # `type` of the config is not used here
     else
         error("Unknown dataset: $name")
     end
@@ -85,7 +88,8 @@ Build train/validation/test `MLUtils.DataLoader`s from a dataset config.
         `cardinality_count`, `sample_on_fly`, `normalize`, `balanced_classes`, `type`,
         and (for `dataset="mnist_clock"`) `n_samples`, `min_digits`, `max_digits`
         (`dataset="mnist_clock_unbalanced"` additionally `min_points`; `dataset="mnist_clock"` optionally
-        `point_mask=true` for models that need a `(1, npoints, L)` point mask).
+        `point_mask=true` for models that need a `(1, npoints, L)` point mask),
+        and (for `dataset="proteins"`) `max_nodes`.
 - `batch_size`: dataloader batch size.
 - `train_collate_fn`: optional train collate function.
 - `valid_collate_fn`: optional validation collate function.
@@ -134,8 +138,10 @@ function create_dataloaders(data_cfg; batch_size::Int=32, x_only::Bool=false, tr
     augment_points = _cfgget(data_cfg, :augment_points, false)
     # mnist_clock: point mask (1, npoints, L) instead of slot mask (1, 1, L), needed by StructuredMnistHSQVAE
     point_mask = _cfgget(data_cfg, :point_mask, false)
-    # masked bag datasets returning (data, mask, labels) triples
-    is_bag_dataset = dataset_name in ("mnist_clock", "mnist_clock_unbalanced", "bag_digits", "topic_bags")
+    # proteins (graph ego-bags): graph-size filter, selects the graph2tree.py file
+    max_nodes = _cfgget(data_cfg, :max_nodes, 128)
+    # masked bag datasets returning (data, mask, labels, ...) tuples
+    is_bag_dataset = dataset_name in ("mnist_clock", "mnist_clock_unbalanced", "bag_digits", "topic_bags", "proteins")
 
     data = load_dataset(
         dataset_name,
@@ -157,6 +163,7 @@ function create_dataloaders(data_cfg; batch_size::Int=32, x_only::Bool=false, tr
         min_points=min_points,
         augment_points=augment_points,
         point_mask=point_mask,
+        max_nodes=max_nodes,
         verbose=verbose,
     )
 

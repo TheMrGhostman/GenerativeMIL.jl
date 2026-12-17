@@ -32,6 +32,21 @@ const MODEL_CONSTRUCTORS = Dict(
     "structured_mnist_mqbagae" => (; variational=false, query_prior="cmog", kw...) -> (variational === false ||
         throw(ArgumentError("model_type structured_mnist_mqbagae is the AE; don't set variational"));
         _check_query_prior(query_prior, "cmog", "structured_mnist_mqbagae"); StructuredMnistBagVAE(; kw..., variational=false, query_prior="cmog")),
+    # GraphEgoBagVAE (src/models/HSTreeSpecialized/Graph2Tree/): graphs as bags of ego-bags of one-hot tokens. Same VAE/AE
+    # and gaussian/cmog switches as above; extra model key d_type ("cross" | "transformer" instance decoder);
+    # loss_kwargs: α₁ (node count), α₂ (ego-bag size), γ (AE), τ, σ_min (cmog).
+    "graph_egobagvae" => (; variational=true, query_prior="gaussian", kw...) -> (variational === true ||
+        throw(ArgumentError("model_type graph_egobagvae is the VAE; use model_type graph_egobagae for the AE"));
+        _check_query_prior(query_prior, "gaussian", "graph_egobagvae"); GraphEgoBagVAE(; kw..., variational=true, query_prior="gaussian")),
+    "graph_egobagae" => (; variational=false, query_prior="gaussian", kw...) -> (variational === false ||
+        throw(ArgumentError("model_type graph_egobagae is the AE; don't set variational"));
+        _check_query_prior(query_prior, "gaussian", "graph_egobagae"); GraphEgoBagVAE(; kw..., variational=false, query_prior="gaussian")),
+    "graph_mqegobagvae" => (; variational=true, query_prior="cmog", kw...) -> (variational === true ||
+        throw(ArgumentError("model_type graph_mqegobagvae is the VAE; use model_type graph_mqegobagae for the AE"));
+        _check_query_prior(query_prior, "cmog", "graph_mqegobagvae"); GraphEgoBagVAE(; kw..., variational=true, query_prior="cmog")),
+    "graph_mqegobagae" => (; variational=false, query_prior="cmog", kw...) -> (variational === false ||
+        throw(ArgumentError("model_type graph_mqegobagae is the AE; don't set variational"));
+        _check_query_prior(query_prior, "cmog", "graph_mqegobagae"); GraphEgoBagVAE(; kw..., variational=false, query_prior="cmog")),
 )
 
 # a query_prior in the config must agree with the one the model_type implies (it may also be left out)
