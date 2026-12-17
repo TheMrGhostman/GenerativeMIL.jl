@@ -10,7 +10,7 @@ Dispatch dataset loading based on dataset name.
 - `name`: dataset identifier.
     - `"modelnet10"` -> [`load_modelnet10`](@ref)
     - `"mnist"` -> [`load_mnist`](@ref)
-    - `"proteins"` -> [`load_graph_egobags`](@ref)
+    - `"proteins"`, `"enzymes"` -> [`load_graph_egobags`](@ref)
 - `args...`, `kwargs...`: forwarded to the selected loader.
 
 # Returns
@@ -40,6 +40,8 @@ function load_dataset(name::String, args...; kwargs...)
         return load_topic_bags(args...; kwargs...)
     elseif name == "proteins"
         return load_graph_egobags(args...; kwargs..., type="PROTEINS")  # `type` of the config is not used here
+    elseif name == "enzymes"
+        return load_graph_egobags(args...; kwargs..., type="ENZYMES")
     else
         error("Unknown dataset: $name")
     end
@@ -89,7 +91,7 @@ Build train/validation/test `MLUtils.DataLoader`s from a dataset config.
         and (for `dataset="mnist_clock"`) `n_samples`, `min_digits`, `max_digits`
         (`dataset="mnist_clock_unbalanced"` additionally `min_points`; `dataset="mnist_clock"` optionally
         `point_mask=true` for models that need a `(1, npoints, L)` point mask),
-        and (for `dataset="proteins"`) `max_nodes`.
+        and (for `dataset="proteins"` / `"enzymes"`) `max_nodes`, `test_ratio` (default 0.2; 0 = no test set).
 - `batch_size`: dataloader batch size.
 - `train_collate_fn`: optional train collate function.
 - `valid_collate_fn`: optional validation collate function.
@@ -99,7 +101,7 @@ Build train/validation/test `MLUtils.DataLoader`s from a dataset config.
 - Named tuple `(train, valid, test)` where:
     - `train` is a `DataLoader`,
     - `valid` is a `DataLoader` or `nothing` when `validation=false`,
-    - `test` is a `DataLoader`.
+    - `test` is a `DataLoader`, or `nothing` when the test set is empty (`test_ratio=0`).
 
 # Notes
 - If `sample_on_fly && dataset == "mnist_clock"`, default `bag_collate_fn` is used for training
@@ -138,10 +140,13 @@ function create_dataloaders(data_cfg; batch_size::Int=32, x_only::Bool=false, tr
     augment_points = _cfgget(data_cfg, :augment_points, false)
     # mnist_clock: point mask (1, npoints, L) instead of slot mask (1, 1, L), needed by StructuredMnistHSQVAE
     point_mask = _cfgget(data_cfg, :point_mask, false)
-    # proteins (graph ego-bags): graph-size filter, selects the graph2tree.py file
+    # proteins, enzymes (graph ego-bags): graph-size filter, selects the graph2tree.py file; share of test graphs
     max_nodes = _cfgget(data_cfg, :max_nodes, 128)
+    test_ratio = _cfgget(data_cfg, :test_ratio, 0.2)
+    test_ratio == 0.2 || dataset_name in ("proteins", "enzymes") ||
+        throw(ArgumentError("test_ratio is only supported for proteins and enzymes, not for $dataset_name"))
     # masked bag datasets returning (data, mask, labels, ...) tuples
-    is_bag_dataset = dataset_name in ("mnist_clock", "mnist_clock_unbalanced", "bag_digits", "topic_bags", "proteins")
+    is_bag_dataset = dataset_name in ("mnist_clock", "mnist_clock_unbalanced", "bag_digits", "topic_bags", "proteins", "enzymes")
 
     data = load_dataset(
         dataset_name,
@@ -164,6 +169,7 @@ function create_dataloaders(data_cfg; batch_size::Int=32, x_only::Bool=false, tr
         augment_points=augment_points,
         point_mask=point_mask,
         max_nodes=max_nodes,
+        test_ratio=test_ratio,
         verbose=verbose,
     )
 
@@ -201,6 +207,7 @@ function create_dataloaders(data_cfg; batch_size::Int=32, x_only::Bool=false, tr
         nothing
     end
 
+    test_ratio == 0 && return (train=train_loader, valid=valid_loader, test=nothing)  # DataLoader can't hold 0 observations
     test_loader = isnothing(test_collate_fn) ? DataLoader(test_data, batchsize=batch_size, shuffle=false) : DataLoader(test_data, batchsize=batch_size, shuffle=false, collate=test_collate_fn)
 
     return (train=train_loader, valid=valid_loader, test=test_loader)

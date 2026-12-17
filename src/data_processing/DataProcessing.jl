@@ -25,7 +25,7 @@ include("datasets/bag_digits.jl")    # load_bag_digits
 include("datasets/shapenet.jl")      # load_shapenet_class, load_shapenet_multiple_classes
 include("datasets/modelnet.jl")      # load_modelnet10, load_modelnet10_flux3d
 include("datasets/topic_bags.jl")    # topic_bags dataset: load_topic_bags + exact likelihood
-include("datasets/graph_egobags.jl") # load_graph_egobags (TUDataset graphs as bags of ego-bags: proteins)
+include("datasets/graph_egobags.jl") # load_graph_egobags (TUDataset graphs as bags of ego-bags: proteins, enzymes)
 include("load_datasets.jl")
 export load_modelnet10, load_mnist, load_mnist_clock, load_mnist_clock_unbalanced, load_shapenet_class, load_shapenet_multiple_classes, create_dataloaders
 export sample_one_bag

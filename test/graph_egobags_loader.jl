@@ -1,12 +1,27 @@
 # Run: julia --project test/graph_egobags_loader.jl
-# load_graph_egobags / create_dataloaders(dataset = "proteins"): a small hand-made JSON file, then the real PROTEINS file
+# load_graph_egobags / create_dataloaders(dataset = "proteins" / "enzymes"): a small hand-made JSON file, then the real PROTEINS file
 # (skipped when data/datasets/graph_egobags/PROTEINS_egobags_maxnodes128.json is missing). CPU only.
 using Test, Statistics, Random, JSON3, MLUtils
 using GenerativeMIL
-using GenerativeMIL: _graph_egobags_path, _egobag_token
+using GenerativeMIL: _graph_egobags_path, _egobag_token, _stratified_split, _instance_split
 
 # K = 2 labels; graph b has 2 nodes joined by an edge (labels 1 and 2), odd graphs also an isolated node of label 2
 toy_graph(b) = (index=10b, y=b % 2, bags=vcat([[[1, 0, 1], [0, 1, 0]], [[0, 1, 1], [1, 0, 0]]], isodd(b) ? [[[0, 1, 1]]] : []))
+
+@testset "stratified split" begin
+    y = rand(MersenneTwister(1), 0:2, 101)
+    for seed in 1:3, validation in (true, false), ratio in (0.1, 0.2)
+        old = [Int[], Int[], Int[]]                                        # default test_ratio = _instance_split per class
+        for c in 0:2
+            idx = findall(==(c), y)
+            foreach((p, s) -> append!(p, idx[s]), old, _instance_split(length(idx), seed; validation=validation, ratio=ratio))
+        end
+        @test collect(_stratified_split(y, seed; validation=validation, ratio=ratio)) == sort.(old)
+        tr, va, te = _stratified_split(y, seed; validation=validation, ratio=ratio, test_ratio=0)
+        @test isempty(te) && sort(vcat(tr, va)) == 1:101
+    end
+    @test_throws ArgumentError _stratified_split(y, 1; validation=true, ratio=0.2, test_ratio=1)
+end
 
 @testset "toy file" begin
     path = joinpath(mktempdir(), "toy.json")
@@ -56,3 +71,19 @@ if isfile(_graph_egobags_path("PROTEINS", 128))
 else
     @info "PROTEINS file missing, skipping"
 end
+
+if isfile(_graph_egobags_path("ENZYMES", 128))
+    @testset "create_dataloaders enzymes" begin
+        cfg = Dict{Symbol,Any}(:dataset => "enzymes", :max_nodes => 128, :ratio => 0.1, :test_ratio => 0.0, :seed => 1)
+        dls = create_dataloaders(cfg; batch_size=32, x_only=true)
+        @test isnothing(dls.test) && numobs(dls.train.data) == 540 && numobs(dls.valid.data) == 60 && length(dls.train) == 17
+        @test size(first(dls.train)[1]) == (6, 10, 126, 32)
+        y = create_dataloaders(cfg; batch_size=32).valid.data[3]
+        @test [count(==(c), y) for c in 0:5] == fill(10, 6)
+        withtest = create_dataloaders(delete!(copy(cfg), :test_ratio); batch_size=32, x_only=true)
+        @test numobs(withtest.test.data) == 120
+    end
+else
+    @info "ENZYMES file missing, skipping"
+end
+@test_throws ArgumentError create_dataloaders(Dict{Symbol,Any}(:dataset => "mnist", :test_ratio => 0.0))
